@@ -65,9 +65,9 @@ function reveal(){shown=!shown;$('answer').classList.toggle('hidden',!shown);$('
 function mark(v){if(!list.length)return;progress[list[pos]]=v;save();if(mode==='wrong'||mode==='new'){list.splice(pos,1);if(pos>=list.length)pos=0;if(!list.length){renderEmpty();return}}else move(1);render()}
 function renderEmpty(){ $('study').innerHTML='<div class="empty">这一组已经复习完了！<br><br>可以切换到其他学习模式。</div>'; }
 $('reveal').onclick=reveal;
-// Prefer an installed Japanese voice and speak the supplied kana reading,
-// rather than asking the device to guess readings from kanji.
+// Require an actual Japanese voice; never fall back to a non-Japanese voice.
 let japaneseVoices=[];
+let currentUtterance=null;
 function loadJapaneseVoices(){
   if(!('speechSynthesis' in window))return;
   japaneseVoices=speechSynthesis.getVoices().filter(v=>/^ja([_-]|$)/i.test(v.lang||''));
@@ -77,18 +77,19 @@ if('speechSynthesis' in window){
   speechSynthesis.addEventListener?.('voiceschanged',loadJapaneseVoices);
 }
 $('speak').onclick=()=>{
-  if(!list.length || !('speechSynthesis' in window))return;
-  const w=WORDS[list[pos]];
-  // Parentheses in the kana column contain secondary/technical readings;
-  // use the main reading for the card's spoken pronunciation.
-  const spoken=(w.kana||'').replace(/[（(][^）)]*[）)]/g,'').trim() || w.ja;
-  const u=new SpeechSynthesisUtterance(spoken);
-  u.lang='ja-JP';u.rate=.88;
+  if(!list.length)return;
+  if(!('speechSynthesis' in window)){alert('当前浏览器不支持语音播放。');return;}
   loadJapaneseVoices();
-  if(japaneseVoices.length){
-    u.voice=japaneseVoices.find(v=>/^ja-JP$/i.test(v.lang)) || japaneseVoices[0];
-  }
+  const voice=[...japaneseVoices].sort((a,b)=>score(b)-score(a))[0];
+  function score(v){return (/kyoko|otoya|hattori|o-ren/i.test(v.name)?8:0)+(/premium|enhanced|拡張|高品質/i.test(v.name)?4:0)+(v.localService?2:0)+(/^ja[-_]JP$/i.test(v.lang)?1:0);}
+  if(!voice){alert('未检测到日语语音。iPhone 请打开「设置 → 辅助功能 → 朗读与语音（或朗读内容）→ 声音 → 日语」，下载日语声音后重新打开网页。');return;}
+  const w=WORDS[list[pos]];
+  const spoken=(w.kana||'').replace(/[（(][^）)]*[）)]/g,'').trim() || w.ja;
   speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(spoken);
+  u.voice=voice;u.lang=voice.lang;u.rate=1;u.pitch=1;
+  currentUtterance=u;
+  u.onerror=e=>{if(!['canceled','interrupted'].includes(e.error))alert('日语语音播放失败，请检查系统日语声音设置后重试。');};
   speechSynthesis.speak(u);
 };
 $('markKnow').onclick=()=>mark('know');$('markAgain').onclick=()=>mark('again');$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);
