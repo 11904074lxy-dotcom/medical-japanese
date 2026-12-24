@@ -23,16 +23,27 @@ header{padding:22px 2px 14px;display:flex;justify-content:space-between;align-it
 .empty{padding:50px 20px;text-align:center;color:var(--muted);background:#fff;border:1px solid var(--line);border-radius:18px}
 button{cursor:pointer;touch-action:manipulation}button:active{transform:scale(.985)}
 @media(min-width:600px){.app{padding-top:24px}.card{min-height:350px}}
+.sound{width:100%;max-width:340px;color:#456b55;font-size:13px;line-height:1.5}
+.sound summary{cursor:pointer;padding:12px 0;overflow-wrap:anywhere}
+.sound select{width:100%;padding:10px;font-size:16px;background:white;color:#20231f;border:1px solid #cedbd2;border-radius:10px}
+.sound p{margin:8px 0;color:#555f55}
+#voiceError{color:#994919;font-size:13px}
+.kana{overflow-wrap:anywhere;max-width:100%}
 </style></head><body><main class="app">
 <header><div><h1>医疗日语词汇卡</h1><div class="subhead">Medical Japanese · 随时学一点</div></div><div class="pill" id="totalPill">1,211 词</div></header>
 <section class="progressbox"><div class="progressline"><span>学习进度</span><span id="progressText">已记住 0 / 1,211</span></div><div class="track"><div class="fill" id="progressFill"></div></div></section>
 <div class="tools"><input id="search" type="search" placeholder="搜索日语、假名或中文…"><select id="category"><option value="">全部分类</option></select></div>
 <div class="modebar"><button class="active" data-mode="all">全部词条</button><button data-mode="wrong">错词复习</button><button data-mode="new">未标记</button><button id="shuffle">↝ 随机排序</button></div>
-<section id="study">
+<div id="empty" class="empty" hidden></div><section id="study">
 <div class="card">
 <div class="counter" id="counter">1 / 1,211</div><div class="category" id="cat">分类</div>
-<div class="jp" id="jp"></div><div class="kana" id="kana"></div>
+<div class="jp" id="jp" lang="ja"></div><div class="kana" id="kana" lang="ja"></div>
 <button class="audio" id="speak">🔊 播放日语发音</button>
+<div id="voiceError" role="status"></div>
+<details class="sound"><summary id="voiceTitle">日语语音</summary>
+<select aria-label="选择日语声音" id="voices"></select>
+<p id="voiceHelp"></p><p lang="ja">今日は、病院で血液検査を受けます。</p>
+<div class="nav"><button id="testVoice">试听例句</button><button id="checkVoice">重新检测</button></div></details>
 <div class="answer hidden" id="answer"></div><button class="reveal" id="reveal">显示中文意思</button>
 <div class="subcategory" id="sub"></div>
 </div>
@@ -54,8 +65,11 @@ function updateProgress(){let n=Object.values(progress).filter(x=>x==='know').le
 function rebuild(){let q=$('search').value.trim().toLowerCase(), c=$('category').value;
 list=WORDS.map((_,i)=>i).filter(i=>{let w=WORDS[i];let status=progress[i];return (!c||w.category===c)&&(!q||[w.ja,w.kana,w.zh,w.category,w.sub].join(' ').toLowerCase().includes(q))&&(mode==='all'||(mode==='wrong'?status==='again':!status))});
 pos=0;render()}
-function render(){if(!list.length){$('study').innerHTML='<div class="empty">这里暂时没有词条。<br><br>试试切换分类或学习模式。</div>';return}
-if(!$('study').querySelector('.card'))$('study').innerHTML=STUDY_TEMPLATE;
+function render(){
+stopVoice();
+$('study').hidden=!list.length;
+$('empty').hidden=!!list.length;
+if(!list.length){$('empty').textContent='这里暂时没有词条，请切换分类或学习模式。';return}
 let idx=list[pos],w=WORDS[idx];shown=false;
 $('counter').textContent=`${pos+1} / ${list.length}`;$('cat').textContent=w.category;$('jp').textContent=w.ja;$('kana').textContent=w.kana;$('answer').textContent=w.zh;$('answer').classList.add('hidden');$('reveal').style.display='inline-block';$('reveal').textContent='显示中文意思';$('sub').textContent=w.sub||'';
 $('markKnow').style.opacity=progress[idx]==='know'?'1':'.82';$('markAgain').style.opacity=progress[idx]==='again'?'1':'.82';
@@ -63,35 +77,59 @@ $('markKnow').style.opacity=progress[idx]==='know'?'1':'.82';$('markAgain').styl
 function move(d){if(!list.length)return;pos=(pos+d+list.length)%list.length;render()}
 function reveal(){shown=!shown;$('answer').classList.toggle('hidden',!shown);$('reveal').textContent=shown?'隐藏中文意思':'显示中文意思'}
 function mark(v){if(!list.length)return;progress[list[pos]]=v;save();if(mode==='wrong'||mode==='new'){list.splice(pos,1);if(pos>=list.length)pos=0;if(!list.length){renderEmpty();return}}else move(1);render()}
-function renderEmpty(){ $('study').innerHTML='<div class="empty">这一组已经复习完了！<br><br>可以切换到其他学习模式。</div>'; }
+function renderEmpty(){render();$('empty').textContent='这一组已经复习完了！可以切换到其他学习模式。'}
 $('reveal').onclick=reveal;
-// Require an actual Japanese voice; never fall back to a non-Japanese voice.
-let japaneseVoices=[];
-let currentUtterance=null;
-function loadJapaneseVoices(){
-  if(!('speechSynthesis' in window))return;
-  japaneseVoices=speechSynthesis.getVoices().filter(v=>/^ja([_-]|$)/i.test(v.lang||''));
+const synth=window.speechSynthesis, prefKey='medical-ja-voice-v2';
+let pref='', active=null, voiceList=[], unsaved=false;
+try{pref=localStorage.getItem(prefKey)||''}catch{}
+const signature=v=>[v.name,v.voiceURI,v.lang].join('|');
+const enhanced=v=>/enhanced|优化|優化|增强|增強|拡張|高品質|高音質/i.test(signature(v));
+const kyoko=v=>/kyoko|kyōko|きょうこ|キョウコ|京子/i.test(signature(v));
+function rank(v){return 100*kyoko(v)+20*enhanced(v)+10*Number(/premium/i.test(signature(v)))+Number(!!v.localService)}
+function refresh(){
+ const voices=(synth?.getVoices()||[]).filter(v=>/^ja([-_]|$)/i.test(v.lang)).sort((a,b)=>rank(b)-rank(a));
+ const ids=voices.map(signature);
+ voiceList=voices.map((v,i)=>({v,id:JSON.stringify([ids[i],ids.slice(0,i).filter(x=>x===ids[i]).length]),
+ label:v.name+(enhanced(v)&&!/enhanced|优化|優化|增强|增強|拡張|高品質|高音質/i.test(v.name)?' · 优化音质':'')}));
+ const menu=$('voices');
+ menu.replaceChildren(new Option('自动选择',''));
+ voiceList.forEach(({v,id,label},i)=>menu.add(new Option(label+(voiceList.filter(x=>x.label===label).length>1?' · '+(i+1):''),id)));
+ const match=voiceList.find(x=>x.id===pref);
+ menu.value=match?pref:'';
+ const chosen=match||voiceList[0];
+ $('voiceTitle').textContent='日语语音 · '+(chosen?chosen.label:'暂不可用');
+ $('voiceHelp').textContent=(!chosen?'未检测到日语声音，请重新检测或用 Safari 打开。':
+ (pref&&!match?'原选语音暂不可用，临时自动选择。':'')+
+ (voiceList.some(x=>kyoko(x.v)&&enhanced(x.v))?'可试听同一句，比较不同声音。':'列表未明确标出 Kyoko 优化版，无法确认音质。'))+(unsaved?' 当前设置无法保存。':'');
+ return chosen?.v;
 }
-if('speechSynthesis' in window){
-  loadJapaneseVoices();
-  speechSynthesis.addEventListener?.('voiceschanged',loadJapaneseVoices);
+function stopVoice(){if(active){active=null;synth.cancel()}$('voiceError').textContent=''}
+function play(text){
+ stopVoice();
+ const voice=refresh();
+ if(!voice||!window.SpeechSynthesisUtterance){$('voiceError').textContent='请展开日语语音设置，重新检测。';return}
+ const u=new SpeechSynthesisUtterance(text);
+ u.lang=voice.lang;u.voice=voice;active=u;
+ u.onend=()=>{if(active===u)active=null};
+ u.onerror=()=>{if(active===u){active=null;$('voiceError').textContent='播放失败，请换一个日语声音。'}};
+ synth.speak(u);
 }
-$('speak').onclick=()=>{
-  if(!list.length)return;
-  if(!('speechSynthesis' in window)){alert('当前浏览器不支持语音播放。');return;}
-  loadJapaneseVoices();
-  const voice=[...japaneseVoices].sort((a,b)=>score(b)-score(a))[0];
-  function score(v){return (/kyoko|otoya|hattori|o-ren/i.test(v.name)?8:0)+(/premium|enhanced|拡張|高品質/i.test(v.name)?4:0)+(v.localService?2:0)+(/^ja[-_]JP$/i.test(v.lang)?1:0);}
-  if(!voice){alert('未检测到日语语音。iPhone 请打开「设置 → 辅助功能 → 朗读与语音（或朗读内容）→ 声音 → 日语」，下载日语声音后重新打开网页。');return;}
-  const w=WORDS[list[pos]];
-  const spoken=(w.kana||'').replace(/[（(][^）)]*[）)]/g,'').trim() || w.ja;
-  speechSynthesis.cancel();
-  const u=new SpeechSynthesisUtterance(spoken);
-  u.voice=voice;u.lang=voice.lang;u.rate=1;u.pitch=1;
-  currentUtterance=u;
-  u.onerror=e=>{if(!['canceled','interrupted'].includes(e.error))alert('日语语音播放失败，请检查系统日语声音设置后重试。');};
-  speechSynthesis.speak(u);
+$('voices').onchange=e=>{
+ stopVoice();pref=e.target.value;
+ try{localStorage.setItem(prefKey,pref);unsaved=false}catch{unsaved=true}
+ refresh();
 };
+$('checkVoice').onclick=refresh;
+$('testVoice').onclick=()=>play('今日は、病院で血液検査を受けます。');
+$('speak').onclick=()=>{
+ if(!list.length)return;
+ const w=WORDS[list[pos]];
+ play((w.kana||'').replace(/[（(][^）)]*[）)]/g,'').trim()||w.ja);
+};
+synth?.addEventListener?.('voiceschanged',refresh);
+window.addEventListener('pageshow',refresh);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+refresh();
 $('markKnow').onclick=()=>mark('know');$('markAgain').onclick=()=>mark('again');$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);
 $('search').addEventListener('input',rebuild);$('category').onchange=rebuild;
 document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{mode=b.dataset.mode;document.querySelectorAll('[data-mode]').forEach(x=>x.classList.toggle('active',x===b));rebuild()});
